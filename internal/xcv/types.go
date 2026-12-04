@@ -16,6 +16,7 @@ type CertDetails struct {
 	AKID             string
 	KeyUsages        []string
 	ExtKeyUsages     []string
+	SANs             []string // Subject Alternative Names, type-prefixed ("DNS:", "IP:", ...)
 	ComplianceIssues []string
 	IsSelfSigned     bool
 	RawPEM           string

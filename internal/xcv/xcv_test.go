@@ -8,9 +8,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -759,6 +762,72 @@ func TestComputePositions_SANOnly(t *testing.T) {
 	different := computePositions(details(c), details(a))
 	if different[0].Status != StatusDifferent {
 		t.Errorf("different SANs: status = %v, want StatusDifferent", different[0].Status)
+	}
+}
+
+func TestSANStrings(t *testing.T) {
+	u, _ := url.Parse("spiffe://example.org/svc")
+	cert := &x509.Certificate{
+		DNSNames:       []string{"example.com", "www.example.com"},
+		IPAddresses:    []net.IP{net.ParseIP("10.0.0.1")},
+		EmailAddresses: []string{"ops@example.com"},
+		URIs:           []*url.URL{u},
+	}
+	want := []string{"DNS:example.com", "DNS:www.example.com", "IP:10.0.0.1", "email:ops@example.com", "URI:spiffe://example.org/svc"}
+	if got := sanStrings(cert); !slices.Equal(got, want) {
+		t.Errorf("sanStrings = %v, want %v", got, want)
+	}
+}
+
+func TestFormatSANs_Cap(t *testing.T) {
+	var sans []string
+	for i := range maxSANsShown + 3 {
+		sans = append(sans, fmt.Sprintf("DNS:h%d.example.com", i))
+	}
+	got := stripANSI(formatSANs(sans))
+	if !strings.HasSuffix(got, "(+3 more)") {
+		t.Errorf("formatSANs = %q, want suffix (+3 more)", got)
+	}
+	if strings.Contains(got, fmt.Sprintf("h%d.", maxSANsShown)) {
+		t.Errorf("formatSANs = %q, listed a name past the cap", got)
+	}
+	if got := formatSANs(sans[:2]); got != "DNS:h0.example.com, DNS:h1.example.com" {
+		t.Errorf("formatSANs(2) = %q", got)
+	}
+}
+
+func TestRenderSANs(t *testing.T) {
+	withSAN := buildCertDetails([]*x509.Certificate{makeSANCert(t, []string{"a.example.com", "b.example.com"})}, []string{""})
+	noSAN := buildCertDetails([]*x509.Certificate{makeSANCert(t, nil)}, []string{""})
+
+	out := stripANSI(renderShowResult(&ShowResult{Path: "x.pem", Certs: withSAN}, 80))
+	if !strings.Contains(out, "SANs: DNS:a.example.com, DNS:b.example.com") {
+		t.Errorf("show output missing SANs line:\n%s", out)
+	}
+	if out := stripANSI(renderShowResult(&ShowResult{Path: "x.pem", Certs: noSAN}, 80)); strings.Contains(out, "SANs:") {
+		t.Errorf("show output has SANs line for cert without SANs:\n%s", out)
+	}
+
+	renewed := buildCertDetails([]*x509.Certificate{makeSANCert(t, []string{"b.example.com", "c.example.com"})}, []string{""})
+	panel := stripANSI(renderComparePanel(renewed[0], withSAN[0], "leaf"))
+	if !strings.Contains(panel, "Added  : DNS:c.example.com") || !strings.Contains(panel, "Removed: DNS:a.example.com") {
+		t.Errorf("compare panel missing SAN changes:\n%s", panel)
+	}
+}
+
+func TestRenderChainTree_Alignment(t *testing.T) {
+	root, rootKey := makeCert(t, "Root", true, nil, nil)
+	inter, interKey := makeCert(t, "Inter", true, root, rootKey)
+	leaf, _ := makeCert(t, "leaf.example.com", false, inter, interKey)
+	ordered := buildCertDetails([]*x509.Certificate{leaf, inter, root}, []string{"", "", ""})
+
+	got := stripANSI(renderChainTree(ordered))
+	want := "" +
+		"  [Root]     CN=Root\n" +
+		"  [Interm 1] └── CN=Inter\n" +
+		"  [Leaf]         └── CN=leaf.example.com\n"
+	if got != want {
+		t.Errorf("renderChainTree =\n%s\nwant\n%s", got, want)
 	}
 }
 

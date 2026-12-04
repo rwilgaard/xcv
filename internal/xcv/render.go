@@ -3,6 +3,7 @@ package xcv
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +48,33 @@ func certField(key, val string) string {
 	return sDim.Render(key+":") + " " + val + "\n"
 }
 
+// maxSANsShown caps how many SANs are listed; CDN and multi-tenant
+// certificates can carry hundreds.
+const maxSANsShown = 10
+
+// formatSANs joins up to maxSANsShown names and notes how many were left out.
+func formatSANs(sans []string) string {
+	if len(sans) <= maxSANsShown {
+		return strings.Join(sans, ", ")
+	}
+	return strings.Join(sans[:maxSANsShown], ", ") + sDim.Render(fmt.Sprintf(" (+%d more)", len(sans)-maxSANsShown))
+}
+
+// sanChanges returns the SANs present in newSANs but not oldSANs, and the reverse.
+func sanChanges(oldSANs, newSANs []string) (added, removed []string) {
+	for _, s := range newSANs {
+		if !slices.Contains(oldSANs, s) {
+			added = append(added, s)
+		}
+	}
+	for _, s := range oldSANs {
+		if !slices.Contains(newSANs, s) {
+			removed = append(removed, s)
+		}
+	}
+	return added, removed
+}
+
 func renderPageHeader(sb *strings.Builder, title string, meta []string, width int) {
 	fmt.Fprintf(sb, "%s\n", sCyanBold.Render(title))
 	for _, m := range meta {
@@ -59,6 +87,9 @@ func renderPageHeader(sb *strings.Builder, title string, meta []string, width in
 func renderCertCommonFields(sb *strings.Builder, c *CertDetails, notYetActive, expired bool, daysLeft int) {
 	sb.WriteString(certField("Subject CN", sBold.Render(c.SubjectCN)))
 	sb.WriteString(certField("Subject DN", c.SubjectDN))
+	if len(c.SANs) > 0 {
+		sb.WriteString(certField("SANs", formatSANs(c.SANs)))
+	}
 	sb.WriteString(certField("Issuer CN", c.IssuerCN))
 	sb.WriteString(certField("Issuer DN", c.IssuerDN))
 	sb.WriteString(certField("Serial", c.Serial))
@@ -192,30 +223,39 @@ func renderChainTree(ordered []*CertDetails) string {
 	if len(ordered) == 0 {
 		return "  (empty chain)\n"
 	}
-	var sb strings.Builder
 	n := len(ordered)
+	tags := make([]string, n)
+	roles := make([]certRole, n)
+	tagWidth := 0
+	// Rows run top of chain first, so row i shows ordered[n-1-i].
 	for i := range n {
 		idx := n - 1 - i
-		cert := ordered[idx]
-		indent := strings.Repeat("  ", i)
-
-		role := roleOf(idx, cert)
-		tag := "[Leaf]"
-		switch role {
+		roles[i] = roleOf(idx, ordered[idx])
+		switch roles[i] {
 		case roleRoot:
-			tag = "[Root]"
+			tags[i] = "[Root]"
 		case roleIntermediate:
-			tag = fmt.Sprintf("[Interm %d]", intermediateNumber(idx, ordered))
+			tags[i] = fmt.Sprintf("[Interm %d]", intermediateNumber(idx, ordered))
 		case roleSelfSignedLeaf:
-			tag = "[Leaf*]"
+			tags[i] = "[Leaf*]"
+		default:
+			tags[i] = "[Leaf]"
 		}
-		roleLabel := roleStyle(role).Render(tag)
+		tagWidth = max(tagWidth, len(tags[i]))
+	}
 
-		connector := ""
+	var sb strings.Builder
+	for i := range n {
+		cert := ordered[n-1-i]
+		// Pad before styling so ANSI codes don't count toward the width.
+		roleLabel := roleStyle(roles[i]).Render(fmt.Sprintf("%-*s", tagWidth, tags[i]))
+
+		// Each "└── " starts under the first character of its parent's name.
+		branch := ""
 		if i > 0 {
-			connector = "└── "
+			branch = strings.Repeat(" ", 4*(i-1)) + "└── "
 		}
-		fmt.Fprintf(&sb, "  %s %s%sCN=%s\n", roleLabel, indent, connector, sBold.Render(cert.SubjectCN))
+		fmt.Fprintf(&sb, "  %s %sCN=%s\n", roleLabel, branch, sBold.Render(cert.SubjectCN))
 	}
 	return sb.String()
 }
@@ -279,15 +319,18 @@ func renderComparePanels(p PositionResult, colWidth int) string {
 	fmt.Fprintf(&sb, "%s  %s\n", sBold.Render(fmt.Sprintf("Position %d", p.Idx+1)), cs.style.Render(cs.badge))
 
 	panel := cs.panel.Width(colWidth)
-	oldPanel := panel.Render(renderComparePanel(p.Old, p.RoleOld))
-	newPanel := panel.Render(renderComparePanel(p.New, p.RoleNew))
+	oldPanel := panel.Render(renderComparePanel(p.Old, nil, p.RoleOld))
+	newPanel := panel.Render(renderComparePanel(p.New, p.Old, p.RoleNew))
 
 	sb.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, oldPanel, "  ", newPanel))
 	sb.WriteString("\n\n")
 	return sb.String()
 }
 
-func renderComparePanel(cert *CertDetails, role string) string {
+// renderComparePanel renders one side of a position comparison. When prev is
+// set (the new side, with an old cert at the same position), SAN additions
+// and removals relative to prev are listed.
+func renderComparePanel(cert, prev *CertDetails, role string) string {
 	if cert == nil {
 		return sDim.Render("(not present)")
 	}
@@ -296,6 +339,18 @@ func renderComparePanel(cert *CertDetails, role string) string {
 	sb.WriteString(certField("CN     ", sBold.Render(cert.SubjectCN)))
 	sb.WriteString(certField("Serial ", cert.Serial))
 	sb.WriteString(certField("Expires", cert.NotAfterStr))
+	if len(cert.SANs) > 0 {
+		sb.WriteString(certField("SANs   ", fmt.Sprintf("%d", len(cert.SANs))))
+	}
+	if prev != nil {
+		added, removed := sanChanges(prev.SANs, cert.SANs)
+		if len(added) > 0 {
+			sb.WriteString(certField("Added  ", sGreen.Render(formatSANs(added))))
+		}
+		if len(removed) > 0 {
+			sb.WriteString(certField("Removed", sFail.Render(formatSANs(removed))))
+		}
+	}
 	return strings.TrimRight(sb.String(), "\n")
 }
 

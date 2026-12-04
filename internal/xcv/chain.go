@@ -26,6 +26,25 @@ const (
 	tlsDialTimeout = 10 * time.Second
 )
 
+// sanStrings returns the certificate's Subject Alternative Names, each
+// prefixed with its type (DNS, IP, email, URI) in the order they appear.
+func sanStrings(cert *x509.Certificate) []string {
+	var sans []string
+	for _, n := range cert.DNSNames {
+		sans = append(sans, "DNS:"+n)
+	}
+	for _, ip := range cert.IPAddresses {
+		sans = append(sans, "IP:"+ip.String())
+	}
+	for _, e := range cert.EmailAddresses {
+		sans = append(sans, "email:"+e)
+	}
+	for _, u := range cert.URIs {
+		sans = append(sans, "URI:"+u.String())
+	}
+	return sans
+}
+
 func formatSerial(serial *big.Int) string {
 	if serial == nil {
 		return "Unknown"
@@ -153,6 +172,7 @@ func newCertDetails(cert *x509.Certificate, rawPEM string, index int) *CertDetai
 		AKID:             formatKeyID(cert.AuthorityKeyId),
 		KeyUsages:        keyUsageStrings(cert.KeyUsage),
 		ExtKeyUsages:     extKeyUsageStrings(cert.ExtKeyUsage),
+		SANs:             sanStrings(cert),
 		ComplianceIssues: complianceIssues(cert),
 		IsSelfSigned:     isSelfSigned(cert),
 		RawPEM:           rawPEM,
