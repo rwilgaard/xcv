@@ -113,7 +113,7 @@ Display detailed information about a PEM file without running chain validation:
 xcv show cert.pem
 ```
 
-Shows subject, issuer, serial, validity, key usage, and any RFC issues. No PASS/FAIL — just information. Useful when you have a single cert or an incomplete bundle and don't need full chain verification.
+Shows subject, Subject Alternative Names (the first 10, then a count of the rest), issuer, serial, validity, key usage, and any RFC issues. No PASS/FAIL — just information. Useful when you have a single cert or an incomplete bundle and don't need full chain verification.
 
 ---
 
